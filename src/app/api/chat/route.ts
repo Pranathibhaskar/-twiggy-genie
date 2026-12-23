@@ -1,4 +1,4 @@
-﻿import { google } from "@ai-sdk/google";
+﻿import { createGoogleGenerativeAI } from "@ai-sdk/google"; const google = createGoogleGenerativeAI({ apiKey: process.env.GEMINI_API_KEY || process.env.GOOGLE_GENERATIVE_AI_API_KEY });
 import { generateText, stepCountIs, tool } from "ai";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
@@ -62,7 +62,7 @@ CRITICAL RULES:
 
   try {
     const result = await generateText({
-      model: google("gemini-2.5-flash"),
+      model: google("gemini-3.5-flash-lite"),
       system: systemPrompt,
       messages: parsed.data.messages,
       stopWhen: stepCountIs(8),
