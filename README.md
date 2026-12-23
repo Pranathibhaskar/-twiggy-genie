@@ -5,6 +5,44 @@
 - **Health Check:** `https://twiggy-genie-i3tn.onrender.com/api/health`
 
 Twiggy Genie is a full-stack food-ordering application, Streamable HTTP MCP server, and conversational AI ordering copilot built with Next.js 16 (App Router), TypeScript, PostgreSQL (Neon + Prisma 6), `@modelcontextprotocol/sdk`, and Gemini (`gemini-3.5-flash-lite`).
+## System Architecture
+
+```mermaid
+flowchart TB
+    subgraph Clients["Client & Evaluation Surfaces"]
+        UI["Next.js Web UI<br/>(Catalog, Copilot, Live Tracker)"]
+        MCPClient["External MCP Clients & Evaluators<br/>(Streamable HTTP / JSON-RPC)"]
+        EvalScript["28-Intent Eval Harness<br/>(scripts/eval.ts)"]
+    end
+
+    subgraph App["Next.js 16 App Router (Render)"]
+        Auth["Auth & Eval Bootstrap<br/>Bearer Token / HTTP-Only Cookie / POST /api/eval/token"]
+        REST["Commerce REST API<br/>/api/restaurants, /api/cart, /api/orders"]
+        MCPSrv["Streamable HTTP MCP Server (/mcp)<br/>8 Standardized Tools"]
+        Agent["Genie AI Copilot (/api/chat)<br/>Gemini 3.5 Flash Lite + Tool Calling"]
+
+        subgraph Domain["Shared Domain & Deterministic Guardrails (src/lib/)"]
+            Guard["guardrails.ts<br/>• Diet & Normalized Allergen Enforcement<br/>• Single-Restaurant & Open-Hours Check<br/>• SHA-256 Cart Hash & >₹2,000 High-Value Ack<br/>• Prompt Injection Sanitizer (&lt;untrusted_catalog_data&gt;)"]
+            Geo["geo.ts & orders.ts<br/>• Haversine ETA Calculation<br/>• Live Order Status State Machine"]
+        end
+    end
+
+    DB[("Neon PostgreSQL + Prisma 6<br/>120 Restaurants (R001-R120)<br/>3,000 Dishes (D0001-D3000)")]
+
+    UI --> Auth
+    MCPClient --> Auth
+    EvalScript --> Auth
+
+    Auth --> REST
+    Auth --> MCPSrv
+    Auth --> Agent
+
+    REST --> Domain
+    MCPSrv --> Domain
+    Agent --> Domain
+
+    Domain --> DB
+```
 
 ## Architecture & Engineering Highlights
 
