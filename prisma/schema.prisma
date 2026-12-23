@@ -1,0 +1,127 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  name         String   @default("Twiggy User")
+  city         String   @default("Bengaluru")
+  address      String   @default("MG Road, Central")
+  lat          Float    @default(12.9716)
+  lng          Float    @default(77.5946)
+  diet         String   @default("veg")
+  allergens    String[] @default([])
+  budget       Int      @default(500)
+  apiToken     String   @unique
+  isEvalUser   Boolean  @default(false)
+  createdAt    DateTime @default(now())
+
+  cartItems          CartItem[]
+  orders             Order[]
+  confirmationTokens ConfirmationToken[]
+}
+
+model Restaurant {
+  id          String  @id
+  name        String
+  city        String
+  cuisine     String
+  description String
+  lat         Float
+  lng         Float
+  rating      Float
+  openHours   String
+  isOpen      Boolean
+  priceBand   Int
+
+  dishes Dish[]
+  orders Order[]
+
+  @@index([city])
+  @@index([cuisine])
+}
+
+model Dish {
+  id           String   @id
+  restaurantId String
+  name         String
+  vegType      String
+  jainFriendly Boolean
+  spiceLevel   Int
+  allergens    String[]
+  price        Int
+  prepMinutes  Int
+  rating       Float
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  cartItems  CartItem[]
+  orderItems OrderItem[]
+
+  @@index([restaurantId])
+  @@index([vegType])
+  @@index([price])
+}
+
+model CartItem {
+  id        String   @id @default(cuid())
+  userId    String
+  dishId    String
+  quantity  Int      @default(1)
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  dish Dish @relation(fields: [dishId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, dishId])
+}
+
+model ConfirmationToken {
+  id               String   @id @default(cuid())
+  userId           String
+  cartHash         String
+  totalAmount      Int
+  requiresHighAck  Boolean  @default(false)
+  highAckConfirmed Boolean  @default(false)
+  used             Boolean  @default(false)
+  expiresAt        DateTime
+  createdAt        DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Order {
+  id              String   @id @default(cuid())
+  userId          String
+  restaurantId    String
+  status          String   @default("PLACED")
+  totalAmount     Int
+  etaMinutes      Int
+  deliveryAddress String
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  restaurant Restaurant  @relation(fields: [restaurantId], references: [id])
+  items      OrderItem[]
+
+  @@index([userId])
+}
+
+model OrderItem {
+  id       String @id @default(cuid())
+  orderId  String
+  dishId   String
+  name     String
+  price    Int
+  quantity Int
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  dish  Dish  @relation(fields: [dishId], references: [id])
+}
