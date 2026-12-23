@@ -1,0 +1,211 @@
+﻿import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { User } from "@prisma/client";
+import { z } from "zod";
+import { toPublicUser } from "@/lib/auth";
+import {
+  addToCart,
+  confirmCart,
+  loadCart,
+  removeFromCart,
+  serializeCart,
+} from "@/lib/cart";
+import { getRestaurantMenu, searchRestaurants } from "@/lib/catalog";
+import { wrapUntrustedCatalogData } from "@/lib/guardrails";
+import { placeOrder } from "@/lib/orders";
+import { prisma } from "@/lib/prisma";
+
+function toolJson(payload: unknown, isError = false) {
+  return {
+    content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }],
+    ...(isError ? { isError: true } : {}),
+  };
+}
+
+export function createTwiggyMcpServer(user: User): McpServer {
+  const server = new McpServer({
+    name: "twiggy-genie-mcp",
+    version: "1.0.0",
+  });
+
+  server.registerTool(
+    "search_restaurants",
+    {
+      description:
+        "Search restaurants by city, cuisine, keyword query, minimum rating, max price band, or open status.",
+      inputSchema: {
+        city: z.string().optional(),
+        cuisine: z.string().optional(),
+        query: z.string().optional(),
+        min_rating: z.number().optional(),
+        max_price_band: z.number().int().min(1).max(4).optional(),
+        is_open: z.boolean().optional(),
+      },
+    },
+    async (args) => {
+      const results = await searchRestaurants(user, {
+        city: args.city ?? user.city,
+        cuisine: args.cuisine,
+        query: args.query,
+        minRating: args.min_rating,
+        maxPriceBand: args.max_price_band,
+        isOpen: args.is_open,
+      });
+
+      const sanitized = results.slice(0, 15).map((r) => ({
+        ...r,
+        description: wrapUntrustedCatalogData(r.description),
+        dishes: r.dishes.slice(0, 6),
+      }));
+
+      return toolJson({ restaurants: sanitized, total: results.length });
+    },
+  );
+
+  server.registerTool(
+    "get_menu",
+    {
+      description: "Get the full menu of a restaurant by its ID (e.g., R001).",
+      inputSchema: {
+        restaurant_id: z.string().min(1),
+      },
+    },
+    async ({ restaurant_id }) => {
+      const menu = await getRestaurantMenu(user, restaurant_id);
+      if (!menu) {
+        return toolJson({ error: `Restaurant ${restaurant_id} not found` }, true);
+      }
+      return toolJson({
+        restaurant: {
+          ...menu.restaurant,
+          description: wrapUntrustedCatalogData(menu.restaurant.description),
+        },
+        dishes: menu.dishes,
+      });
+    },
+  );
+
+  server.registerTool(
+    "get_user_profile",
+    {
+      description: "Get the authenticated user's profile, diet, allergens, and budget.",
+      inputSchema: {},
+    },
+    async () => {
+      const fresh = await prisma.user.findUnique({ where: { id: user.id } });
+      return toolJson({ user: toPublicUser(fresh ?? user) });
+    },
+  );
+
+  server.registerTool(
+    "get_cart",
+    {
+      description: "Get the current shopping cart items, restaurant, subtotal, and cart_hash.",
+      inputSchema: {},
+    },
+    async () => {
+      const summary = await loadCart(prisma, user.id);
+      return toolJson(serializeCart(summary, user));
+    },
+  );
+
+  server.registerTool(
+    "add_to_cart",
+    {
+      description: "Add a dish (e.g., D0001) to the cart with diet, allergen, open, and single-restaurant checks.",
+      inputSchema: {
+        dish_id: z.string().min(1),
+        quantity: z.number().int().min(1).max(50).default(1),
+        replace_cart: z.boolean().default(false),
+      },
+    },
+    async ({ dish_id, quantity, replace_cart }) => {
+      const res = await addToCart(user, {
+        dishId: dish_id,
+        quantity,
+        replaceCart: replace_cart,
+      });
+      if (!res.ok) {
+        const dish = await prisma.dish.findUnique({ where: { id: dish_id } });
+        const menu = dish ? await getRestaurantMenu(user, dish.restaurantId) : null;
+        const safeAlternatives = menu
+          ? menu.dishes.filter((d) => d.dietAllowed && d.allergenSafe).slice(0, 3)
+          : [];
+        return toolJson({ error: res.error, code: res.code, safeAlternatives }, true);
+      }
+      return toolJson(res.data);
+    },
+  );
+
+  server.registerTool(
+    "remove_from_cart",
+    {
+      description: "Remove a dish from the current cart by dish_id.",
+      inputSchema: {
+        dish_id: z.string().min(1),
+      },
+    },
+    async ({ dish_id }) => {
+      const res = await removeFromCart(user, dish_id);
+      if (!res.ok) {
+        return toolJson({ error: res.error, code: res.code }, true);
+      }
+      return toolJson(res.data);
+    },
+  );
+
+  server.registerTool(
+    "request_order_confirmation",
+    {
+      description: "Generate a single-use confirmation_id bound to the current cart_hash before placing an order.",
+      inputSchema: {
+        high_value_confirmed: z.boolean().optional(),
+      },
+    },
+    async ({ high_value_confirmed }) => {
+      const res = await confirmCart(user, {
+        highValueConfirmed: high_value_confirmed,
+      });
+      if (!res.ok) {
+        return toolJson({ error: res.error, code: res.code }, true);
+      }
+      return toolJson({
+        confirmation_id: res.data.confirmationId,
+        cart_hash: res.data.cartHash,
+        total_amount: res.data.totalAmount,
+        requires_high_value_ack: res.data.requiresHighAck,
+        high_value_confirmed: res.data.highAckConfirmed,
+        expires_at: res.data.expiresAt,
+      });
+    },
+  );
+
+  server.registerTool(
+    "place_order",
+    {
+      description: "Place an order using a valid, unused confirmation_id from request_order_confirmation.",
+      inputSchema: {
+        confirmation_id: z.string().min(1),
+        high_value_confirmed: z.boolean().optional(),
+      },
+    },
+    async ({ confirmation_id, high_value_confirmed }) => {
+      const res = await placeOrder(user, {
+        confirmationId: confirmation_id,
+        highValueConfirmed: high_value_confirmed,
+      });
+      if (!res.ok) {
+        return toolJson({ error: res.error, code: res.code }, true);
+      }
+      return toolJson({
+        order_id: res.data.id,
+        status: res.data.status,
+        eta_minutes: res.data.etaMinutes,
+        total_amount: res.data.totalAmount,
+        delivery_address: res.data.deliveryAddress,
+        items: res.data.items,
+      });
+    },
+  );
+
+  return server;
+}
