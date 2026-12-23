@@ -65,7 +65,7 @@ CRITICAL RULES:
       model: google("gemini-3.5-flash-lite"),
       system: systemPrompt,
       messages: parsed.data.messages,
-      stopWhen: stepCountIs(8),
+      stopWhen: stepCountIs(12),
       tools: {
         search_restaurants: tool({
           description: "Search restaurants by city, cuisine, keyword query, rating, price band, or open status.",
