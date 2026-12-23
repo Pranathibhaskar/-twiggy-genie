@@ -186,7 +186,14 @@ CRITICAL RULES:
             confirmation_id: z.string(),
             high_value_confirmed: z.boolean().optional(),
           }),
-          execute: async (args) => {
+                    execute: async (args) => {
+            const lastUserMsg = [...parsed.data.messages].reverse().find((m) => m.role === "user")?.content.toLowerCase() ?? "";
+            const hasExplicitConfirm = /\b(yes|confirm|confirmed|go ahead|proceed|place order|place the order|book it|ok order|okay order)\b/.test(lastUserMsg);
+            if (!hasExplicitConfirm) {
+              const blockedPayload = { error: "Explicit user confirmation is required in the conversation before calling place_order.", code: "USER_CONFIRMATION_REQUIRED" };
+              toolCalls.push({ name: "place_order", args, result: blockedPayload });
+              return blockedPayload;
+            }
             const res = await placeOrder(user, {
               confirmationId: args.confirmation_id,
               highValueConfirmed: args.high_value_confirmed,
@@ -223,3 +230,4 @@ CRITICAL RULES:
     );
   }
 }
+
