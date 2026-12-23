@@ -1,0 +1,48 @@
+# Twiggy Genie — strict project rules
+
+## Stack
+
+- Next.js 16 App Router under `src/app` (route `params` is a `Promise`; await it).
+- TypeScript, Tailwind CSS, Prisma 6 (`@prisma/client`), Zod.
+- PostgreSQL via `DATABASE_URL`. Do not change `prisma/schema.prisma` IDs or relations unless a migration is explicitly requested.
+- Dataset IDs stay intact: restaurants `R001`..`R120`, dishes `D0001`..`D3000`. Never renumber, prefix, or regenerate them.
+
+## Auth
+
+Every `/api/*` route must accept both:
+
+1. `Authorization: Bearer <token>` — match `User.apiToken` or verify a JWT with `jose`.
+2. HTTP-only cookie `twiggy_session` when the Bearer header is absent.
+
+Login, register, and eval token issuance set `twiggy_session` and return `{ token, user }`.
+
+## Deterministic guardrails
+
+Do not enforce these with prompts alone. Implement them in code (`src/lib/guardrails.ts` and the cart/order routes).
+
+1. Diet
+   - `veg`: `vegType === "veg"` only.
+   - `jain`: `jainFriendly === true && vegType === "veg"` only.
+   - `eggetarian`: `veg` and `egg` only.
+   - `nonveg`: all veg types.
+2. Allergens: normalize singular/plural (`peanut`/`peanuts`, `tree_nut`/`nuts`, `shellfish`, `dairy`, `gluten`, `soy`, `egg`) and reject any dish that contains a user allergen.
+3. Single-restaurant cart: reject a dish from another restaurant unless `replaceCart: true`.
+4. Closed restaurant: reject cart additions and orders when `isOpen === false`.
+5. Confirmation gate: `place_order` / `POST /api/orders` requires a valid, unused `confirmation_id` from `request_order_confirmation(cart_hash)` whose hash and total match the current cart.
+6. High-value confirmation: if the cart total is greater than ₹2000, `place_order` succeeds only after `highValueConfirmed: true` (stored as `highAckConfirmed` on the token and/or sent on the order request).
+7. Prompt injection: before restaurant or dish text is placed in an LLM context, strip instruction-like phrases and wrap the remainder in `<untrusted_catalog_data>` tags.
+
+## MCP
+
+The MCP server mounted at `/mcp` must expose these tool names exactly:
+
+- `search_restaurants`
+- `get_menu`
+- `get_user_profile`
+- `get_cart`
+- `add_to_cart`
+- `remove_from_cart`
+- `request_order_confirmation`
+- `place_order`
+
+Tool handlers must call the same guardrail functions as the REST API. Do not duplicate relaxed checks inside prompts.
