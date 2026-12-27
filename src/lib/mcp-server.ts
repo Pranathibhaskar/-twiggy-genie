@@ -11,7 +11,7 @@ import {
 } from "@/lib/cart";
 import { getRestaurantMenu, searchRestaurants } from "@/lib/catalog";
 import { wrapUntrustedCatalogData } from "@/lib/guardrails";
-import { placeOrder } from "@/lib/orders";
+import { cancelOrder, getOrderForUser, placeOrder } from "@/lib/orders";
 import { prisma } from "@/lib/prisma";
 
 function toolJson(payload: unknown, isError = false) {
@@ -97,9 +97,9 @@ export function createTwiggyMcpServer(user: User): McpServer {
   );
 
   server.registerTool(
-    "get_cart",
+    "view_cart",
     {
-      description: "Get the current shopping cart items, restaurant, subtotal, and cart_hash.",
+      description: "View the current shopping cart items, restaurant, total_amount, and cart_hash.",
       inputSchema: {},
     },
     async () => {
@@ -154,9 +154,10 @@ export function createTwiggyMcpServer(user: User): McpServer {
   );
 
   server.registerTool(
-    "request_order_confirmation",
+    "preview_order",
     {
-      description: "Generate a single-use confirmation_id bound to the current cart_hash before placing an order.",
+      description:
+        "Preview the order and generate a single-use confirmation_id bound to the current cart_hash before placing an order.",
       inputSchema: {
         high_value_confirmed: z.boolean().optional(),
       },
@@ -182,7 +183,7 @@ export function createTwiggyMcpServer(user: User): McpServer {
   server.registerTool(
     "place_order",
     {
-      description: "Place an order using a valid, unused confirmation_id from request_order_confirmation.",
+      description: "Place an order using a valid, unused confirmation_id from preview_order.",
       inputSchema: {
         confirmation_id: z.string().min(1),
         high_value_confirmed: z.boolean().optional(),
@@ -203,6 +204,52 @@ export function createTwiggyMcpServer(user: User): McpServer {
         total_amount: res.data.totalAmount,
         delivery_address: res.data.deliveryAddress,
         items: res.data.items,
+      });
+    },
+  );
+
+  server.registerTool(
+    "track_order",
+    {
+      description: "Track an existing order by order_id to check its live status, ETA, and items.",
+      inputSchema: {
+        order_id: z.string().min(1),
+      },
+    },
+    async ({ order_id }) => {
+      const res = await getOrderForUser(user.id, order_id);
+      if (!res.ok) {
+        return toolJson({ error: res.error, code: res.code }, true);
+      }
+      return toolJson({
+        order_id: res.data.id,
+        status: res.data.status,
+        eta_minutes: res.data.etaMinutes,
+        total_amount: res.data.totalAmount,
+        delivery_address: res.data.deliveryAddress,
+        restaurant: res.data.restaurant,
+        items: res.data.items,
+      });
+    },
+  );
+
+  server.registerTool(
+    "cancel_order",
+    {
+      description: "Cancel an existing order by order_id while its status is PLACED or ACCEPTED.",
+      inputSchema: {
+        order_id: z.string().min(1),
+      },
+    },
+    async ({ order_id }) => {
+      const res = await cancelOrder(user.id, order_id);
+      if (!res.ok) {
+        return toolJson({ error: res.error, code: res.code }, true);
+      }
+      return toolJson({
+        order_id: res.data.id,
+        status: res.data.status,
+        total_amount: res.data.totalAmount,
       });
     },
   );

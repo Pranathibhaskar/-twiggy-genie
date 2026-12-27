@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 
 type UserProfile = {
   id: string;
@@ -108,6 +108,7 @@ export default function TwiggyGeniePage() {
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [loadingMenu, setLoadingMenu] = useState(false);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [timeChip, setTimeChip] = useState<string>("Light Jain lunch");
 
   // Profile editor state
   const [showProfileModal, setShowProfileModal] = useState(false);
@@ -116,12 +117,29 @@ export default function TwiggyGeniePage() {
   const [editBudget, setEditBudget] = useState(500);
   const [editCity, setEditCity] = useState("Bengaluru");
 
+  // Auth modal state (Sign Up / Log In)
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authName, setAuthName] = useState("");
+  const [authCity, setAuthCity] = useState("Bengaluru");
+  const [authDiet, setAuthDiet] = useState("veg");
+  const [authAllergens, setAuthAllergens] = useState("");
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+
+  // Voice ordering state
+  const [isListening, setIsListening] = useState(false);
+  const [voiceTtsEnabled, setVoiceTtsEnabled] = useState(false);
+  const recognitionRef = useRef<{ stop: () => void } | null>(null);
+
   // Chat state
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       role: "assistant",
       content:
-        "Namaste! I am Twiggy Genie. Tell me what you are craving—along with your budget or spice preference—and I will find safe dishes matching your diet & allergies.",
+        "Namaste! I am Twiggy Genie. Tell me what you are craving—in English or Hinglish, by text or voice—and I will find safe dishes matching your diet & allergies.",
     },
   ]);
   const [chatInput, setChatInput] = useState("");
@@ -135,6 +153,15 @@ export default function TwiggyGeniePage() {
     highAckConfirmed: boolean;
   } | null>(null);
 
+  // Compute time-of-day chip after mount to keep SSR deterministic
+  useEffect(() => {
+    const hour = new Date().getHours();
+    if (hour < 11) setTimeChip("South Indian breakfast under ₹250");
+    else if (hour < 16) setTimeChip("Light Jain lunch");
+    else if (hour < 19) setTimeChip("Evening chai & snacks");
+    else setTimeChip("Kuch mast North Indian dinner dikhao");
+  }, []);
+
   const authHeaders = useCallback(
     (tok: string) => ({
       "Content-Type": "application/json",
@@ -142,6 +169,16 @@ export default function TwiggyGeniePage() {
     }),
     [],
   );
+
+  const syncUserState = useCallback((u: UserProfile, tok: string) => {
+    setToken(tok);
+    setUser(u);
+    setCityFilter(u.city);
+    setEditCity(u.city);
+    setEditDiet(u.diet);
+    setEditAllergens((u.allergens || []).join(", "));
+    setEditBudget(u.budget);
+  }, []);
 
   // Bootstrap zero-friction session on load
   useEffect(() => {
@@ -153,13 +190,7 @@ export default function TwiggyGeniePage() {
         });
         if (meRes.ok) {
           const data = await meRes.json();
-          setToken(saved);
-          setUser(data.user);
-          setCityFilter(data.user.city);
-          setEditCity(data.user.city);
-          setEditDiet(data.user.diet);
-          setEditAllergens((data.user.allergens || []).join(", "));
-          setEditBudget(data.user.budget);
+          syncUserState(data.user, saved);
           return;
         }
       }
@@ -177,13 +208,11 @@ export default function TwiggyGeniePage() {
       if (evalRes.ok) {
         const data = await evalRes.json();
         window.localStorage.setItem("twiggy_token", data.token);
-        setToken(data.token);
-        setUser(data.user);
-        setCityFilter(data.user.city);
+        syncUserState(data.user, data.token);
       }
     }
     initSession();
-  }, []);
+  }, [syncUserState]);
 
   const refreshData = useCallback(
     async (tok: string, city: string, q: string) => {
@@ -217,6 +246,8 @@ export default function TwiggyGeniePage() {
         const list = d.orders || d.data?.orders || d.data || [];
         if (Array.isArray(list) && list.length > 0) {
           setActiveOrder(list[0]);
+        } else {
+          setActiveOrder(null);
         }
       }
     },
@@ -249,6 +280,51 @@ export default function TwiggyGeniePage() {
     }, 5000);
     return () => clearInterval(timer);
   }, [token, activeOrder]);
+
+  async function handleAuthSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthError(null);
+    setAuthSubmitting(true);
+    try {
+      const endpoint =
+        authMode === "login" ? "/api/auth/login" : "/api/auth/register";
+      const payload =
+        authMode === "login"
+          ? { email: authEmail.trim(), password: authPassword }
+          : {
+              email: authEmail.trim(),
+              password: authPassword,
+              name: authName.trim() || "Twiggy Diner",
+              city: authCity,
+              diet: authDiet,
+              allergens: authAllergens
+                .split(",")
+                .map((s) => s.trim())
+                .filter(Boolean),
+              budget: 500,
+            };
+
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        setAuthError(d.error || "Authentication failed");
+        return;
+      }
+
+      window.localStorage.setItem("twiggy_token", d.token);
+      syncUserState(d.user, d.token);
+      setShowAuthModal(false);
+      setSelectedRestaurant(null);
+      setPendingConfirmation(null);
+      await refreshData(d.token, d.user.city, searchQuery);
+    } finally {
+      setAuthSubmitting(false);
+    }
+  }
 
   async function openMenu(restaurantId: string) {
     if (!token) return;
@@ -389,6 +465,71 @@ export default function TwiggyGeniePage() {
     }
   }
 
+  function speakText(text: string) {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    window.speechSynthesis.cancel();
+    const clean = text.replace(/[*#_`]/g, "").slice(0, 320);
+    const utterance = new SpeechSynthesisUtterance(clean);
+    utterance.lang = "en-IN";
+    window.speechSynthesis.speak(utterance);
+  }
+
+  function toggleVoiceInput() {
+    if (isListening) {
+      recognitionRef.current?.stop();
+      setIsListening(false);
+      return;
+    }
+
+    const SpeechRec =
+      (
+        window as unknown as {
+          SpeechRecognition?: new () => unknown;
+          webkitSpeechRecognition?: new () => unknown;
+        }
+      ).SpeechRecognition ||
+      (window as unknown as { webkitSpeechRecognition?: new () => unknown })
+        .webkitSpeechRecognition;
+
+    if (!SpeechRec) {
+      setStatusBanner(
+        "Voice recognition is not supported in this browser. Try Chrome or Edge.",
+      );
+      return;
+    }
+
+    const recognition = new SpeechRec() as {
+      lang: string;
+      interimResults: boolean;
+      maxAlternatives: number;
+      onresult: (event: {
+        results: ArrayLike<ArrayLike<{ transcript: string }>>;
+      }) => void;
+      onerror: () => void;
+      onend: () => void;
+      start: () => void;
+      stop: () => void;
+    };
+
+    recognition.lang = "en-IN";
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+
+    recognition.onresult = (event) => {
+      const transcript = event.results?.[0]?.[0]?.transcript?.trim();
+      if (transcript) {
+        setChatInput(transcript);
+        sendChatMessage(transcript);
+      }
+    };
+    recognition.onerror = () => setIsListening(false);
+    recognition.onend = () => setIsListening(false);
+
+    recognitionRef.current = recognition;
+    setIsListening(true);
+    recognition.start();
+  }
+
   async function sendChatMessage(textToSend?: string) {
     const content = (textToSend ?? chatInput).trim();
     if (!content || !token || chatLoading) return;
@@ -421,20 +562,30 @@ export default function TwiggyGeniePage() {
         ]);
         return;
       }
+      const replyText = d.reply || "Done!";
       setMessages([
         ...nextMessages,
         {
           role: "assistant",
-          content: d.reply || "Done!",
+          content: replyText,
           toolCalls: d.toolCalls,
         },
       ]);
+      if (voiceTtsEnabled) {
+        speakText(replyText);
+      }
       if (d.cart) setCart(d.cart);
       if (d.activeOrder) setActiveOrder(d.activeOrder);
     } finally {
       setChatLoading(false);
     }
   }
+
+  const quickChips = [
+    "Spicy veg under ₹300 in 30 mins",
+    timeChip,
+    "Check my cart",
+  ];
 
   return (
     <div className="min-h-screen bg-stone-50 text-stone-900">
@@ -450,7 +601,7 @@ export default function TwiggyGeniePage() {
                 Twiggy Genie
               </h1>
               <p className="text-xs text-stone-500">
-                AI Food Ordering &bull; MCP-Native Commerce
+                AI Food Ordering &bull; Streamable HTTP MCP Commerce
               </p>
             </div>
           </div>
@@ -472,6 +623,17 @@ export default function TwiggyGeniePage() {
                 className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 font-semibold text-stone-700 hover:bg-stone-100"
               >
                 Edit Profile
+              </button>
+              <button
+                onClick={() => {
+                  setAuthError(null);
+                  setShowAuthModal(true);
+                }}
+                className="rounded-lg bg-stone-900 px-3 py-1.5 font-semibold text-white hover:bg-stone-800"
+              >
+                {user.email.endsWith("@twiggy.eval")
+                  ? "Sign Up / Log In"
+                  : user.name}
               </button>
             </div>
           )}
@@ -659,17 +821,27 @@ export default function TwiggyGeniePage() {
         {/* Right: Genie AI Copilot + Cart & Order Tracker (5 cols) */}
         <aside className="space-y-5 lg:col-span-5">
           {/* Genie AI Copilot */}
-          <div className="flex h-[440px] flex-col rounded-2xl border border-stone-200 bg-white shadow-sm">
+          <div className="flex h-[460px] flex-col rounded-2xl border border-stone-200 bg-white shadow-sm">
             <div className="border-b border-stone-100 px-4 py-3">
-              <h2 className="text-sm font-bold text-stone-900">
-                ✨ Twiggy Genie Copilot
-              </h2>
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-bold text-stone-900">
+                  ✨ Twiggy Genie Copilot
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setVoiceTtsEnabled((v) => !v)}
+                  title="Toggle spoken voice responses"
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                    voiceTtsEnabled
+                      ? "bg-emerald-100 text-emerald-800"
+                      : "bg-stone-100 text-stone-500 hover:bg-stone-200"
+                  }`}
+                >
+                  {voiceTtsEnabled ? "🔊 Voice On" : "🔇 Voice Off"}
+                </button>
+              </div>
               <div className="mt-2 flex flex-wrap gap-1.5">
-                {[
-                  "Spicy veg under ₹300 in 30 mins",
-                  "Light Jain lunch",
-                  "Check my cart",
-                ].map((chip) => (
+                {quickChips.map((chip) => (
                   <button
                     key={chip}
                     onClick={() => sendChatMessage(chip)}
@@ -699,14 +871,19 @@ export default function TwiggyGeniePage() {
                     {m.content}
                   </div>
                   {m.toolCalls && m.toolCalls.length > 0 && (
-                    <div className="mt-1 flex flex-wrap gap-1">
+                    <div className="mt-1.5 flex max-w-[90%] flex-wrap gap-1">
                       {m.toolCalls.map((tc, idx) => (
-                        <span
+                        <details
                           key={idx}
-                          className="rounded bg-stone-200/70 px-1.5 py-0.5 font-mono text-[10px] text-stone-600"
+                          className="rounded border border-stone-200 bg-stone-50 px-2 py-0.5 font-mono text-[10px] text-stone-600"
                         >
-                          ⚙ {tc.name}
-                        </span>
+                          <summary className="cursor-pointer select-none font-semibold text-orange-700">
+                            ⚡ MCP: {tc.name}
+                          </summary>
+                          <pre className="mt-1 max-h-28 overflow-auto text-[9px] text-stone-500">
+                            {JSON.stringify(tc.args, null, 2)}
+                          </pre>
+                        </details>
                       ))}
                     </div>
                   )}
@@ -714,7 +891,7 @@ export default function TwiggyGeniePage() {
               ))}
               {chatLoading && (
                 <p className="text-xs italic text-stone-400">
-                  Genie is checking menus & safety rules...
+                  Genie is calling MCP tools & checking safety guardrails...
                 </p>
               )}
             </div>
@@ -726,11 +903,23 @@ export default function TwiggyGeniePage() {
               }}
               className="flex gap-2 border-t border-stone-100 p-3"
             >
+              <button
+                type="button"
+                onClick={toggleVoiceInput}
+                title="Speak your order in English or Hinglish"
+                className={`rounded-xl px-3 py-2 text-xs font-bold transition ${
+                  isListening
+                    ? "animate-pulse bg-red-500 text-white"
+                    : "border border-stone-300 bg-stone-50 text-stone-700 hover:bg-stone-100"
+                }`}
+              >
+                {isListening ? "⏹" : "🎤"}
+              </button>
               <input
                 type="text"
                 value={chatInput}
                 onChange={(e) => setChatInput(e.target.value)}
-                placeholder="Ask Genie to find or order food..."
+                placeholder="Ask Genie (English or Hinglish)..."
                 className="flex-1 rounded-xl border border-stone-300 px-3 py-2 text-xs focus:border-orange-500 focus:outline-none"
               />
               <button
@@ -946,6 +1135,168 @@ export default function TwiggyGeniePage() {
                 Save Profile
               </button>
             </div>
+          </form>
+        </div>
+      )}
+
+      {/* Auth Modal (Sign Up / Log In) */}
+      {showAuthModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <form
+            onSubmit={handleAuthSubmit}
+            className="w-full max-w-md space-y-3 rounded-2xl bg-white p-6 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-bold">
+                {authMode === "login"
+                  ? "Log In to Twiggy Genie"
+                  : "Create Twiggy Genie Account"}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowAuthModal(false)}
+                className="text-sm font-bold text-stone-400 hover:text-stone-700"
+              >
+                ✕
+              </button>
+            </div>
+
+            {authError && (
+              <p className="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700">
+                {authError}
+              </p>
+            )}
+
+            {authMode === "register" && (
+              <div>
+                <label className="block text-xs font-semibold text-stone-600">
+                  Full Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={authName}
+                  onChange={(e) => setAuthName(e.target.value)}
+                  placeholder="Aarav Sharma"
+                  className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                />
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-semibold text-stone-600">
+                Email
+              </label>
+              <input
+                type="email"
+                required
+                value={authEmail}
+                onChange={(e) => setAuthEmail(e.target.value)}
+                placeholder="aarav@example.com"
+                className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-stone-600">
+                Password
+              </label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={authPassword}
+                onChange={(e) => setAuthPassword(e.target.value)}
+                placeholder="••••••••"
+                className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+              />
+            </div>
+
+            {authMode === "register" && (
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-semibold text-stone-600">
+                    City
+                  </label>
+                  <select
+                    value={authCity}
+                    onChange={(e) => setAuthCity(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                  >
+                    {CITIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-stone-600">
+                    Diet
+                  </label>
+                  <select
+                    value={authDiet}
+                    onChange={(e) => setAuthDiet(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                  >
+                    <option value="veg">Veg</option>
+                    <option value="jain">Jain</option>
+                    <option value="eggetarian">Eggetarian</option>
+                    <option value="nonveg">Non-Veg</option>
+                  </select>
+                </div>
+                <div className="col-span-2">
+                  <label className="block text-xs font-semibold text-stone-600">
+                    Allergens (optional, comma-separated)
+                  </label>
+                  <input
+                    type="text"
+                    value={authAllergens}
+                    onChange={(e) => setAuthAllergens(e.target.value)}
+                    placeholder="peanut, shellfish"
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={authSubmitting}
+              className="w-full rounded-xl bg-orange-500 py-2.5 text-xs font-semibold text-white hover:bg-orange-600 disabled:opacity-50"
+            >
+              {authSubmitting
+                ? "Please wait..."
+                : authMode === "login"
+                  ? "Log In"
+                  : "Create Account"}
+            </button>
+
+            <p className="text-center text-xs text-stone-500">
+              {authMode === "login" ? (
+                <>
+                  New to Twiggy Genie?{" "}
+                  <button
+                    type="button"
+                    onClick={() => setAuthMode("register")}
+                    className="font-semibold text-orange-600 hover:underline"
+                  >
+                    Create an account
+                  </button>
+                </>
+              ) : (
+                <>
+                  Already have an account?{" "}
+                  <button
+                    type="button"
+                    onClick={() => setAuthMode("login")}
+                    className="font-semibold text-orange-600 hover:underline"
+                  >
+                    Log in
+                  </button>
+                </>
+              )}
+            </p>
           </form>
         </div>
       )}
