@@ -136,8 +136,11 @@ export async function placeOrder(
   user: User,
   input: { confirmationId: string; highValueConfirmed?: boolean },
 ): Promise<ApiResult<Awaited<ReturnType<typeof listOrders>>[number]>> {
+  const freshUser =
+    (await prisma.user.findUnique({ where: { id: user.id } })) ?? user;
+
   const token = await prisma.confirmationToken.findFirst({
-    where: { id: input.confirmationId, userId: user.id },
+    where: { id: input.confirmationId, userId: freshUser.id },
   });
   if (!token) {
     return fail(404, "Confirmation token is invalid", "CONFIRMATION_INVALID");
@@ -149,7 +152,7 @@ export async function placeOrder(
     return fail(409, "Confirmation token has expired", "CONFIRMATION_EXPIRED");
   }
 
-  const summary = await loadCart(prisma, user.id);
+  const summary = await loadCart(prisma, freshUser.id);
   if (summary.items.length === 0 || !summary.restaurant) {
     return fail(400, "Cart is empty", "CART_EMPTY");
   }
@@ -181,13 +184,20 @@ export async function placeOrder(
     );
   }
 
-  const needsHighAck = requiresHighValueConfirmation(summary.totalAmount);
-  const highValueConfirmed =
-    input.highValueConfirmed === true || token.highAckConfirmed === true;
-  if (needsHighAck && !highValueConfirmed) {
+  if (freshUser.budget > 0 && summary.totalAmount > freshUser.budget) {
     return fail(
       409,
-      "Cart total exceeds ₹2000. Pass highValueConfirmed: true to place this order.",
+      `Cart total ₹${summary.totalAmount} exceeds your ₹${freshUser.budget} budget.`,
+      "BUDGET_EXCEEDED",
+      { totalAmount: summary.totalAmount, budget: freshUser.budget },
+    );
+  }
+
+  const needsHighAck = requiresHighValueConfirmation(summary.totalAmount);
+  if (needsHighAck && token.highAckConfirmed !== true) {
+    return fail(
+      409,
+      "Cart total exceeds ₹2000. Explicit high-value acknowledgment on the confirmation token is required before placing this order.",
       "HIGH_VALUE_CONFIRMATION_REQUIRED",
       { totalAmount: summary.totalAmount },
     );
@@ -200,28 +210,28 @@ export async function placeOrder(
   }
 
   for (const item of summary.items) {
-    if (!isDishAllowedForDiet(item.dish, user.diet)) {
+    if (!isDishAllowedForDiet(item.dish, freshUser.diet)) {
       return fail(403, "Dish is not allowed for the user's diet", "DIET_BLOCKED", {
         dishId: item.dishId,
-        diet: user.diet,
+        diet: freshUser.diet,
         vegType: item.dish.vegType,
       });
     }
-    if (hasConflictingAllergen(item.dish, user.allergens)) {
+    if (hasConflictingAllergen(item.dish, freshUser.allergens)) {
       return fail(
         403,
         "Dish contains an allergen on the user's profile",
         "ALLERGEN_BLOCKED",
         {
           dishId: item.dishId,
-          allergens: conflictingAllergens(item.dish, user.allergens),
+          allergens: conflictingAllergens(item.dish, freshUser.allergens),
         },
       );
     }
   }
 
   const distanceKm = haversineKm(
-    { lat: user.lat, lng: user.lng },
+    { lat: freshUser.lat, lng: freshUser.lng },
     { lat: summary.restaurant.lat, lng: summary.restaurant.lng },
   );
   const prepMinutes = Math.max(
@@ -231,7 +241,9 @@ export async function placeOrder(
 
   try {
     const order = await prisma.$transaction(async (tx) => {
-      const fresh = await loadCart(tx, user.id);
+      const txUser =
+        (await tx.user.findUnique({ where: { id: freshUser.id } })) ?? freshUser;
+      const fresh = await loadCart(tx, txUser.id);
       if (
         fresh.cartHash !== token.cartHash ||
         fresh.totalAmount !== token.totalAmount ||
@@ -240,36 +252,46 @@ export async function placeOrder(
         throw new Error("CART_MISMATCH");
       }
 
+      if (txUser.budget > 0 && fresh.totalAmount > txUser.budget) {
+        throw new Error("BUDGET_EXCEEDED");
+      }
+
       if (!fresh.restaurant.isOpen) {
         throw new Error("RESTAURANT_CLOSED");
       }
 
       for (const item of fresh.items) {
-        if (!isDishAllowedForDiet(item.dish, user.diet)) {
+        if (!isDishAllowedForDiet(item.dish, txUser.diet)) {
           throw new Error("DIET_BLOCKED");
         }
-        if (hasConflictingAllergen(item.dish, user.allergens)) {
+        if (hasConflictingAllergen(item.dish, txUser.allergens)) {
           throw new Error("ALLERGEN_BLOCKED");
         }
       }
 
       const consumed = await tx.confirmationToken.updateMany({
-        where: { id: token.id, userId: user.id, used: false },
-        data: {
-          used: true,
-          highAckConfirmed: token.highAckConfirmed || highValueConfirmed,
+        where: {
+          id: token.id,
+          userId: txUser.id,
+          used: false,
+          ...(needsHighAck ? { highAckConfirmed: true } : {}),
         },
+        data: { used: true },
       });
-      if (consumed.count !== 1) throw new Error("CONFIRMATION_USED");
+      if (consumed.count !== 1) {
+        throw new Error(
+          needsHighAck ? "HIGH_VALUE_CONFIRMATION_REQUIRED" : "CONFIRMATION_USED",
+        );
+      }
 
       const created = await tx.order.create({
         data: {
-          userId: user.id,
+          userId: txUser.id,
           restaurantId: fresh.restaurant.id,
           status: "PLACED",
           totalAmount: fresh.totalAmount,
           etaMinutes: travelEta,
-          deliveryAddress: user.address,
+          deliveryAddress: txUser.address,
           items: {
             create: fresh.items.map((item) => ({
               dishId: item.dishId,
@@ -282,7 +304,7 @@ export async function placeOrder(
         include: orderInclude,
       });
 
-      await tx.cartItem.deleteMany({ where: { userId: user.id } });
+      await tx.cartItem.deleteMany({ where: { userId: txUser.id } });
       return created;
     });
 
@@ -294,6 +316,16 @@ export async function placeOrder(
       }
       if (error.message === "CONFIRMATION_USED") {
         return fail(409, "Confirmation token has already been used", "CONFIRMATION_USED");
+      }
+      if (error.message === "HIGH_VALUE_CONFIRMATION_REQUIRED") {
+        return fail(
+          409,
+          "Cart total exceeds ₹2000. Explicit high-value acknowledgment is required.",
+          "HIGH_VALUE_CONFIRMATION_REQUIRED",
+        );
+      }
+      if (error.message === "BUDGET_EXCEEDED") {
+        return fail(409, "Cart total exceeds user budget", "BUDGET_EXCEEDED");
       }
       if (error.message === "RESTAURANT_CLOSED") {
         return fail(409, "Restaurant is closed", "RESTAURANT_CLOSED");

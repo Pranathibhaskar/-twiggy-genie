@@ -3,6 +3,7 @@ import type { User } from "@prisma/client";
 import { z } from "zod";
 import { toPublicUser } from "@/lib/auth";
 import {
+  acknowledgeHighValueConfirmation,
   addToCart,
   confirmCart,
   loadCart,
@@ -45,8 +46,10 @@ export function createTwiggyMcpServer(user: User): McpServer {
       },
     },
     async (args) => {
-      const results = await searchRestaurants(user, {
-        city: args.city ?? user.city,
+      const freshUser =
+        (await prisma.user.findUnique({ where: { id: user.id } })) ?? user;
+      const results = await searchRestaurants(freshUser, {
+        city: args.city ?? freshUser.city,
         cuisine: args.cuisine,
         query: args.query,
         minRating: args.min_rating,
@@ -70,13 +73,16 @@ export function createTwiggyMcpServer(user: User): McpServer {
   server.registerTool(
     "get_menu",
     {
-      description: "Get the full menu of a restaurant by its ID (e.g., R001).",
+      description:
+        "Get the compatible menu of a restaurant by its ID (e.g., R001), filtered to the user's diet and allergen profile.",
       inputSchema: {
         restaurant_id: z.string().min(1),
       },
     },
     async ({ restaurant_id }) => {
-      const menu = await getRestaurantMenu(user, restaurant_id);
+      const freshUser =
+        (await prisma.user.findUnique({ where: { id: user.id } })) ?? user;
+      const menu = await getRestaurantMenu(freshUser, restaurant_id);
       if (!menu) {
         return toolJson({ error: `Restaurant ${restaurant_id} not found` }, true);
       }
@@ -86,6 +92,7 @@ export function createTwiggyMcpServer(user: User): McpServer {
           description: wrapUntrustedCatalogData(menu.restaurant.description),
         },
         dishes: menu.dishes,
+        filtered_out_count: menu.filteredOutCount,
       });
     },
   );
@@ -103,14 +110,34 @@ export function createTwiggyMcpServer(user: User): McpServer {
   );
 
   server.registerTool(
+    "update_budget",
+    {
+      description:
+        "Update the authenticated user's spending budget (in ₹) ONLY after the user explicitly asks to raise or change their budget.",
+      inputSchema: {
+        budget: z.number().int().min(50).max(1_000_000),
+      },
+    },
+    async ({ budget }) => {
+      const updated = await prisma.user.update({
+        where: { id: user.id },
+        data: { budget },
+      });
+      return toolJson({ user: toPublicUser(updated) });
+    },
+  );
+
+  server.registerTool(
     "view_cart",
     {
       description: "View the current shopping cart items, restaurant, total_amount, and cart_hash.",
       inputSchema: {},
     },
     async () => {
-      const summary = await loadCart(prisma, user.id);
-      return toolJson(serializeCart(summary, user));
+      const freshUser =
+        (await prisma.user.findUnique({ where: { id: user.id } })) ?? user;
+      const summary = await loadCart(prisma, freshUser.id);
+      return toolJson(serializeCart(summary, freshUser));
     },
   );
 
@@ -123,26 +150,26 @@ export function createTwiggyMcpServer(user: User): McpServer {
         dish_id: z.string().min(1),
         quantity: z.number().int().min(1).max(50).default(1),
         replace_cart: z.boolean().default(false),
-        override_budget: z.boolean().default(false),
       },
     },
-    async ({ dish_id, quantity, replace_cart, override_budget }) => {
-      const res = await addToCart(user, {
+    async ({ dish_id, quantity, replace_cart }) => {
+      const freshUser =
+        (await prisma.user.findUnique({ where: { id: user.id } })) ?? user;
+      const res = await addToCart(freshUser, {
         dishId: dish_id,
         quantity,
         replaceCart: replace_cart,
-        overrideBudget: override_budget,
       });
       if (!res.ok) {
         const dish = await prisma.dish.findUnique({ where: { id: dish_id } });
-        const menu = dish ? await getRestaurantMenu(user, dish.restaurantId) : null;
+        const menu = dish ? await getRestaurantMenu(freshUser, dish.restaurantId) : null;
         const safeAlternatives = menu
           ? menu.dishes
               .filter(
                 (d) =>
                   d.dietAllowed &&
                   d.allergenSafe &&
-                  (user.budget <= 0 || d.price <= user.budget),
+                  (freshUser.budget <= 0 || d.price <= freshUser.budget),
               )
               .slice(0, 3)
           : [];
@@ -161,7 +188,9 @@ export function createTwiggyMcpServer(user: User): McpServer {
       },
     },
     async ({ dish_id }) => {
-      const res = await removeFromCart(user, dish_id);
+      const freshUser =
+        (await prisma.user.findUnique({ where: { id: user.id } })) ?? user;
+      const res = await removeFromCart(freshUser, dish_id);
       if (!res.ok) {
         return toolJson({ error: res.error, code: res.code }, true);
       }
@@ -177,7 +206,9 @@ export function createTwiggyMcpServer(user: User): McpServer {
       inputSchema: {},
     },
     async () => {
-      const res = await confirmCart(user, { highValueConfirmed: false });
+      const freshUser =
+        (await prisma.user.findUnique({ where: { id: user.id } })) ?? user;
+      const res = await confirmCart(freshUser, { highValueConfirmed: false });
       if (!res.ok) {
         return toolJson({ error: res.error, code: res.code }, true);
       }
@@ -193,19 +224,43 @@ export function createTwiggyMcpServer(user: User): McpServer {
   );
 
   server.registerTool(
+    "acknowledge_high_value_order",
+    {
+      description:
+        "Record explicit user acknowledgment on an existing confirmation_id when the order total exceeds ₹2,000.",
+      inputSchema: {
+        confirmation_id: z.string().min(1),
+      },
+    },
+    async ({ confirmation_id }) => {
+      const res = await acknowledgeHighValueConfirmation(user, confirmation_id);
+      if (!res.ok) {
+        return toolJson({ error: res.error, code: res.code }, true);
+      }
+      return toolJson({
+        confirmation_id: res.data.confirmationId,
+        cart_hash: res.data.cartHash,
+        total_amount: res.data.totalAmount,
+        requires_high_value_ack: res.data.requiresHighAck,
+        high_value_confirmed: res.data.highAckConfirmed,
+      });
+    },
+  );
+
+  server.registerTool(
     "place_order",
     {
       description:
         "Place an order using a valid, unused confirmation_id from preview_order after explicit user confirmation.",
       inputSchema: {
         confirmation_id: z.string().min(1),
-        high_value_confirmed: z.boolean().optional(),
       },
     },
-    async ({ confirmation_id, high_value_confirmed }) => {
-      const res = await placeOrder(user, {
+    async ({ confirmation_id }) => {
+      const freshUser =
+        (await prisma.user.findUnique({ where: { id: user.id } })) ?? user;
+      const res = await placeOrder(freshUser, {
         confirmationId: confirmation_id,
-        highValueConfirmed: high_value_confirmed,
       });
       if (!res.ok) {
         return toolJson({ error: res.error, code: res.code }, true);

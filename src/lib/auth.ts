@@ -10,8 +10,11 @@ export const SESSION_COOKIE = "twiggy_session";
 const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7;
 
 function jwtSecret(): Uint8Array {
-  const secret =
-    process.env.JWT_SECRET ?? "twiggy-genie-dev-jwt-secret-key-32b!";
+  const configured = process.env.JWT_SECRET?.trim();
+  if (!configured && process.env.NODE_ENV === "production") {
+    throw new Error("JWT_SECRET environment variable must be set in production");
+  }
+  const secret = configured || "twiggy-genie-dev-jwt-secret-key-32b!";
   return new TextEncoder().encode(secret);
 }
 
@@ -71,10 +74,6 @@ async function userFromCredential(token: string): Promise<User | null> {
   }
 }
 
-/**
- * Bearer apiToken or JWT first. If the Authorization header is absent,
- * fall back to the HTTP-only `twiggy_session` cookie.
- */
 export async function getAuthenticatedUser(
   req: NextRequest,
 ): Promise<User | null> {

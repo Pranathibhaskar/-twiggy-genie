@@ -2,6 +2,7 @@ import { randomBytes } from "crypto";
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { hashPassword, newApiToken, sessionJson } from "@/lib/auth";
+import { defaultCoordsForCity, normalizeCityName } from "@/lib/geo";
 import { DIETS, normalizeAllergens } from "@/lib/guardrails";
 import {
   ensureDynamic,
@@ -36,11 +37,14 @@ export async function POST(req: NextRequest) {
     `eval-${randomBytes(8).toString("hex")}@twiggy.eval`
   ).toLowerCase();
 
+  const city = normalizeCityName(input.city ?? "Bengaluru");
+  const defaultCoords = defaultCoordsForCity(city);
+
   const profile = {
-    city: input.city ?? "Bengaluru",
-    address: input.address ?? "MG Road, Central",
-    lat: input.lat ?? 12.9716,
-    lng: input.lng ?? 77.5946,
+    city,
+    address: input.address ?? `Central ${city}`,
+    lat: input.lat ?? defaultCoords.lat,
+    lng: input.lng ?? defaultCoords.lng,
     diet: input.diet ?? "veg",
     allergens: normalizeAllergens(input.allergens ?? []),
     budget: input.budget ?? 500,

@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { getAuthenticatedUser, toPublicUser } from "@/lib/auth";
+import { defaultCoordsForCity, normalizeCityName } from "@/lib/geo";
 import { DIETS, normalizeAllergens } from "@/lib/guardrails";
 import {
   ensureDynamic,
@@ -43,13 +44,28 @@ export async function PATCH(req: NextRequest) {
   if (!parsed.success) return validationError(parsed.error);
 
   const data = parsed.data;
+  const canonicalCity =
+    data.city != null ? normalizeCityName(data.city) : undefined;
+  const cityCoords =
+    canonicalCity != null && data.lat == null && data.lng == null
+      ? defaultCoordsForCity(canonicalCity)
+      : null;
+
   const updated = await prisma.user.update({
     where: { id: user.id },
     data: {
-      ...(data.city != null ? { city: data.city } : {}),
+      ...(canonicalCity != null ? { city: canonicalCity } : {}),
       ...(data.address != null ? { address: data.address } : {}),
-      ...(data.lat != null ? { lat: data.lat } : {}),
-      ...(data.lng != null ? { lng: data.lng } : {}),
+      ...(data.lat != null
+        ? { lat: data.lat }
+        : cityCoords
+          ? { lat: cityCoords.lat }
+          : {}),
+      ...(data.lng != null
+        ? { lng: data.lng }
+        : cityCoords
+          ? { lng: cityCoords.lng }
+          : {}),
       ...(data.diet != null ? { diet: data.diet } : {}),
       ...(data.allergens != null
         ? { allergens: normalizeAllergens(data.allergens) }

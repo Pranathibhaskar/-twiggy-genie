@@ -136,9 +136,11 @@ export async function addToCart(
     dishId: string;
     quantity: number;
     replaceCart: boolean;
-    overrideBudget?: boolean;
   },
 ): Promise<ApiResult<ReturnType<typeof serializeCart>>> {
+  const freshUser =
+    (await prisma.user.findUnique({ where: { id: user.id } })) ?? user;
+
   const dish = await prisma.dish.findUnique({
     where: { id: input.dishId },
     include: { restaurant: true },
@@ -147,10 +149,10 @@ export async function addToCart(
     return fail(404, "Dish not found", "NOT_FOUND", { dishId: input.dishId });
   }
 
-  const blocked = guardDish(user, dish);
+  const blocked = guardDish(freshUser, dish);
   if (blocked) return blocked;
 
-  const current = await loadCart(prisma, user.id);
+  const current = await loadCart(prisma, freshUser.id);
   const existingRestaurantId = current.items[0]?.dish.restaurantId;
   if (
     existingRestaurantId &&
@@ -170,30 +172,26 @@ export async function addToCart(
 
   const baseTotal = input.replaceCart ? 0 : current.totalAmount;
   const projectedTotal = baseTotal + dish.price * input.quantity;
-  if (
-    user.budget > 0 &&
-    projectedTotal > user.budget &&
-    input.overrideBudget !== true
-  ) {
+  if (freshUser.budget > 0 && projectedTotal > freshUser.budget) {
     return fail(
       409,
-      `Adding this item brings cart total to ₹${projectedTotal}, exceeding your ₹${user.budget} budget. Pass override_budget: true if the user explicitly agrees.`,
+      `Adding this item brings cart total to ₹${projectedTotal}, exceeding your ₹${freshUser.budget} budget. Ask the user if they want to raise their budget via update_budget or pick a lower-priced item.`,
       "BUDGET_EXCEEDED",
       {
         projectedTotal,
-        budget: user.budget,
+        budget: freshUser.budget,
       },
     );
   }
 
   await prisma.$transaction(async (tx) => {
     if (input.replaceCart) {
-      await tx.cartItem.deleteMany({ where: { userId: user.id } });
+      await tx.cartItem.deleteMany({ where: { userId: freshUser.id } });
     }
     await tx.cartItem.upsert({
-      where: { userId_dishId: { userId: user.id, dishId: dish.id } },
+      where: { userId_dishId: { userId: freshUser.id, dishId: dish.id } },
       create: {
-        userId: user.id,
+        userId: freshUser.id,
         dishId: dish.id,
         quantity: input.quantity,
       },
@@ -203,22 +201,24 @@ export async function addToCart(
     });
   });
 
-  const summary = await loadCart(prisma, user.id);
-  return { ok: true, data: serializeCart(summary, user) };
+  const summary = await loadCart(prisma, freshUser.id);
+  return { ok: true, data: serializeCart(summary, freshUser) };
 }
 
 export async function removeFromCart(
   user: User,
   dishId: string,
 ): Promise<ApiResult<ReturnType<typeof serializeCart>>> {
+  const freshUser =
+    (await prisma.user.findUnique({ where: { id: user.id } })) ?? user;
   const removed = await prisma.cartItem.deleteMany({
-    where: { userId: user.id, dishId },
+    where: { userId: freshUser.id, dishId },
   });
   if (removed.count === 0) {
     return fail(404, "Cart item not found", "NOT_FOUND", { dishId });
   }
-  const summary = await loadCart(prisma, user.id);
-  return { ok: true, data: serializeCart(summary, user) };
+  const summary = await loadCart(prisma, freshUser.id);
+  return { ok: true, data: serializeCart(summary, freshUser) };
 }
 
 export async function confirmCart(
@@ -234,7 +234,9 @@ export async function confirmCart(
     expiresAt: string;
   }>
 > {
-  const summary = await loadCart(prisma, user.id);
+  const freshUser =
+    (await prisma.user.findUnique({ where: { id: user.id } })) ?? user;
+  const summary = await loadCart(prisma, freshUser.id);
   if (summary.items.length === 0 || !summary.restaurant) {
     return fail(400, "Cart is empty", "CART_EMPTY");
   }
@@ -256,8 +258,17 @@ export async function confirmCart(
     });
   }
 
+  if (freshUser.budget > 0 && summary.totalAmount > freshUser.budget) {
+    return fail(
+      409,
+      `Cart total ₹${summary.totalAmount} exceeds your ₹${freshUser.budget} budget.`,
+      "BUDGET_EXCEEDED",
+      { totalAmount: summary.totalAmount, budget: freshUser.budget },
+    );
+  }
+
   for (const item of summary.items) {
-    const blocked = guardDish(user, item.dish);
+    const blocked = guardDish(freshUser, item.dish);
     if (blocked) return blocked;
   }
 
@@ -267,11 +278,11 @@ export async function confirmCart(
 
   const token = await prisma.$transaction(async (tx) => {
     await tx.confirmationToken.deleteMany({
-      where: { userId: user.id, used: false },
+      where: { userId: freshUser.id, used: false },
     });
     return tx.confirmationToken.create({
       data: {
-        userId: user.id,
+        userId: freshUser.id,
         cartHash: summary.cartHash,
         totalAmount: summary.totalAmount,
         requiresHighAck,
@@ -290,6 +301,60 @@ export async function confirmCart(
       requiresHighAck: token.requiresHighAck,
       highAckConfirmed: token.highAckConfirmed,
       expiresAt: token.expiresAt.toISOString(),
+    },
+  };
+}
+
+export async function acknowledgeHighValueConfirmation(
+  user: User,
+  confirmationId: string,
+): Promise<
+  ApiResult<{
+    confirmationId: string;
+    cartHash: string;
+    totalAmount: number;
+    requiresHighAck: boolean;
+    highAckConfirmed: boolean;
+  }>
+> {
+  const token = await prisma.confirmationToken.findFirst({
+    where: { id: confirmationId, userId: user.id },
+  });
+  if (!token) {
+    return fail(404, "Confirmation token is invalid", "CONFIRMATION_INVALID");
+  }
+  if (token.used) {
+    return fail(409, "Confirmation token has already been used", "CONFIRMATION_USED");
+  }
+  if (token.expiresAt.getTime() <= Date.now()) {
+    return fail(409, "Confirmation token has expired", "CONFIRMATION_EXPIRED");
+  }
+
+  const summary = await loadCart(prisma, user.id);
+  if (
+    token.cartHash !== summary.cartHash ||
+    token.totalAmount !== summary.totalAmount
+  ) {
+    return fail(
+      409,
+      "Cart has changed since preview_order. Call preview_order again.",
+      "CART_MISMATCH",
+    );
+  }
+
+  const updated = await prisma.confirmationToken.update({
+    where: { id: token.id },
+    data: { highAckConfirmed: true },
+  });
+
+  return {
+    ok: true,
+    data: {
+      confirmationId: updated.id,
+      cartHash: updated.cartHash,
+      totalAmount: updated.totalAmount,
+      requiresHighAck: updated.requiresHighAck,
+      highAckConfirmed: updated.highAckConfirmed,
     },
   };
 }

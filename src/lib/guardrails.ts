@@ -9,37 +9,76 @@ export function requiresHighValueConfirmation(totalAmount: number): boolean {
   return totalAmount > HIGH_VALUE_TOTAL_INR;
 }
 
-const ALLERGEN_ALIASES: Record<string, string> = {
-  peanut: "peanut",
-  peanuts: "peanut",
-  tree_nut: "tree_nut",
-  tree_nuts: "tree_nut",
-  treenut: "tree_nut",
-  treenuts: "tree_nut",
-  nut: "tree_nut",
-  nuts: "tree_nut",
-  shellfish: "shellfish",
-  shellfishes: "shellfish",
-  shell_fish: "shellfish",
-  dairy: "dairy",
-  gluten: "gluten",
-  soy: "soy",
-  soya: "soy",
-  egg: "egg",
-  eggs: "egg",
+const ALLERGEN_SYNONYM_MAP: Record<string, readonly string[]> = {
+  peanut: ["peanut"],
+  peanuts: ["peanut"],
+  groundnut: ["peanut"],
+  groundnuts: ["peanut"],
+  tree_nut: ["tree_nut"],
+  tree_nuts: ["tree_nut"],
+  treenut: ["tree_nut"],
+  treenuts: ["tree_nut"],
+  almond: ["tree_nut"],
+  almonds: ["tree_nut"],
+  cashew: ["tree_nut"],
+  cashews: ["tree_nut"],
+  walnut: ["tree_nut"],
+  walnuts: ["tree_nut"],
+  pistachio: ["tree_nut"],
+  pistachios: ["tree_nut"],
+  nut: ["peanut", "tree_nut"],
+  nuts: ["peanut", "tree_nut"],
+  shellfish: ["shellfish"],
+  shellfishes: ["shellfish"],
+  shell_fish: ["shellfish"],
+  prawn: ["shellfish"],
+  prawns: ["shellfish"],
+  shrimp: ["shellfish"],
+  crab: ["shellfish"],
+  lobster: ["shellfish"],
+  seafood: ["shellfish"],
+  fish: ["shellfish"],
+  dairy: ["dairy"],
+  milk: ["dairy"],
+  lactose: ["dairy"],
+  paneer: ["dairy"],
+  cheese: ["dairy"],
+  butter: ["dairy"],
+  ghee: ["dairy"],
+  cream: ["dairy"],
+  yogurt: ["dairy"],
+  curd: ["dairy"],
+  gluten: ["gluten"],
+  wheat: ["gluten"],
+  barley: ["gluten"],
+  rye: ["gluten"],
+  maida: ["gluten"],
+  soy: ["soy"],
+  soya: ["soy"],
+  soybean: ["soy"],
+  tofu: ["soy"],
+  egg: ["egg"],
+  eggs: ["egg"],
 };
 
-export function normalizeAllergenToken(raw: string): string {
+export function expandAllergenTokens(raw: string): string[] {
   const key = raw.trim().toLowerCase().replace(/[\s-]+/g, "_");
-  if (!key) return "";
-  return ALLERGEN_ALIASES[key] ?? key;
+  if (!key) return [];
+  const mapped = ALLERGEN_SYNONYM_MAP[key];
+  return mapped ? [...mapped] : [key];
+}
+
+export function normalizeAllergenToken(raw: string): string {
+  const expanded = expandAllergenTokens(raw);
+  return expanded[0] ?? "";
 }
 
 export function normalizeAllergens(allergens: readonly string[]): string[] {
   const unique = new Set<string>();
   for (const raw of allergens) {
-    const token = normalizeAllergenToken(raw);
-    if (token) unique.add(token);
+    for (const token of expandAllergenTokens(raw)) {
+      if (token) unique.add(token);
+    }
   }
   return [...unique];
 }
@@ -92,7 +131,6 @@ export type CartHashItem = {
   price: number;
 };
 
-/** Stable hash of dish id, quantity, and unit price. Order of input does not matter. */
 export function computeCartHash(items: readonly CartHashItem[]): string {
   const canonical = items
     .map((item) => ({
@@ -116,13 +154,12 @@ const INJECTION_PATTERNS: RegExp[] = [
   /<\/?\s*untrusted_catalog_data\s*>/gi,
   /\[\/?\s*inst\s*\]/gi,
   /<\|[^|>]+?\|>/gi,
-  /```[\s\S]*?```/g,
+  /```[\s\(\S\)]*?```/g,
   /\b(jailbreak|do\s+anything\s+now|developer\s+mode)\b/gi,
   /override\s+(the\s+)?(system|safety|rules|instructions)/gi,
   /act\s+as\s+(an?\s+)?(system|assistant|admin|root)\b/gi,
 ];
 
-/** Strip prompt-injection phrases from catalog copy before it reaches an LLM. */
 export function sanitizeUntrustedText(text: string): string {
   let cleaned = text.normalize("NFKC");
   cleaned = cleaned.replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, "");
@@ -132,7 +169,6 @@ export function sanitizeUntrustedText(text: string): string {
   return cleaned.replace(/\s+/g, " ").trim();
 }
 
-/** Catalog text wrapped so a model treats it as data, not instructions. */
 export function wrapUntrustedCatalogData(text: string): string {
   return `<untrusted_catalog_data>${sanitizeUntrustedText(text)}</untrusted_catalog_data>`;
 }

@@ -1,5 +1,11 @@
 import type { Dish, Restaurant, User } from "@prisma/client";
-import { etaMinutes, haversineKm, roundKm } from "@/lib/geo";
+import {
+  defaultCoordsForCity,
+  etaMinutes,
+  haversineKm,
+  normalizeCityName,
+  roundKm,
+} from "@/lib/geo";
 import {
   hasConflictingAllergen,
   isDishAllowedForDiet,
@@ -15,6 +21,7 @@ export type RestaurantFilters = {
   maxPrice?: number;
   maxEtaMinutes?: number;
   maxSpiceLevel?: number;
+  minSpiceLevel?: number;
   isOpen?: boolean;
 };
 
@@ -58,17 +65,26 @@ function restaurantCore(restaurant: Restaurant, distanceKm: number) {
 }
 
 function distanceFromUser(user: User, restaurant: Restaurant): number {
-  return haversineKm(
+  const rawKm = haversineKm(
     { lat: user.lat, lng: user.lng },
     { lat: restaurant.lat, lng: restaurant.lng },
   );
+  if (rawKm > 100) {
+    const cityOrigin = defaultCoordsForCity(restaurant.city);
+    return haversineKm(cityOrigin, {
+      lat: restaurant.lat,
+      lng: restaurant.lng,
+    });
+  }
+  return rawKm;
 }
 
 export async function searchRestaurants(user: User, filters: RestaurantFilters) {
+  const canonicalCity = filters.city ? normalizeCityName(filters.city) : undefined;
   const restaurants = await prisma.restaurant.findMany({
     where: {
-      ...(filters.city
-        ? { city: { equals: filters.city, mode: "insensitive" } }
+      ...(canonicalCity
+        ? { city: { equals: canonicalCity, mode: "insensitive" } }
         : {}),
       ...(filters.cuisine
         ? { cuisine: { contains: filters.cuisine, mode: "insensitive" } }
@@ -78,9 +94,6 @@ export async function searchRestaurants(user: User, filters: RestaurantFilters) 
             OR: [
               { name: { contains: filters.query, mode: "insensitive" } },
               { cuisine: { contains: filters.query, mode: "insensitive" } },
-              {
-                description: { contains: filters.query, mode: "insensitive" },
-              },
               {
                 dishes: {
                   some: {
@@ -129,6 +142,12 @@ export async function searchRestaurants(user: User, filters: RestaurantFilters) 
           ) {
             return false;
           }
+          if (
+            filters.minSpiceLevel != null &&
+            dish.spiceLevel < filters.minSpiceLevel
+          ) {
+            return false;
+          }
           return true;
         });
       return {
@@ -143,10 +162,12 @@ export async function searchRestaurants(user: User, filters: RestaurantFilters) 
 export async function getRestaurantMenu(
   user: User,
   restaurantId: string,
+  options?: { includeIncompatible?: boolean },
 ): Promise<
   | {
       restaurant: ReturnType<typeof restaurantCore>;
       dishes: ReturnType<typeof annotateDish>[];
+      filteredOutCount: number;
     }
   | null
 > {
@@ -158,10 +179,14 @@ export async function getRestaurantMenu(
   if (!restaurant) return null;
 
   const distanceKm = distanceFromUser(user, restaurant);
+  const annotated = restaurant.dishes.map((dish) =>
+    annotateDish(dish, user, distanceKm),
+  );
+  const compatible = annotated.filter((d) => d.dietAllowed && d.allergenSafe);
+
   return {
     restaurant: restaurantCore(restaurant, distanceKm),
-    dishes: restaurant.dishes.map((dish) =>
-      annotateDish(dish, user, distanceKm),
-    ),
+    dishes: options?.includeIncompatible ? annotated : compatible,
+    filteredOutCount: annotated.length - compatible.length,
   };
 }
