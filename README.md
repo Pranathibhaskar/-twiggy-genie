@@ -1,11 +1,11 @@
 ﻿# Twiggy Genie — AI-Native Food Ordering & MCP Commerce Platform
 
-- **Live Web App:** https://twiggy-genie-i3tn.onrender.com
-- **Streamable HTTP MCP Endpoint:** `https://twiggy-genie-i3tn.onrender.com/mcp`
-- **Health Check:** `https://twiggy-genie-i3tn.onrender.com/api/health`
+- **Live Web App:** https://twiggy-genie-i3tm.onrender.com
+- **Streamable HTTP MCP Endpoint:** `https://twiggy-genie-i3tm.onrender.com/mcp`
+- **Health Check:** `https://twiggy-genie-i3tm.onrender.com/api/health`
 
 Twiggy Genie is a full-stack food-ordering application, Streamable HTTP MCP server, and conversational AI ordering copilot built with **Next.js 16.5 (App Router)**, **React 19**, **TypeScript**, **Tailwind CSS 4**, **PostgreSQL (Neon + Prisma 6)**, **`@modelcontextprotocol/sdk`**, and **Vercel AI SDK** (`@ai-sdk/google` + `@ai-sdk/mcp`) powered by **Gemini (`gemini-3.5-flash-lite`)**.
-
+z
 ---
 
 ## System Architecture
