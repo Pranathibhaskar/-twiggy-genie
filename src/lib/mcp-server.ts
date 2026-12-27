@@ -31,13 +31,16 @@ export function createTwiggyMcpServer(user: User): McpServer {
     "search_restaurants",
     {
       description:
-        "Search restaurants by city, cuisine, keyword query, minimum rating, max price band, or open status.",
+        "Search restaurants by city, cuisine, keyword query, minimum rating, max price band, max dish price, max ETA minutes, max spice level, or open status.",
       inputSchema: {
         city: z.string().optional(),
         cuisine: z.string().optional(),
         query: z.string().optional(),
         min_rating: z.number().optional(),
         max_price_band: z.number().int().min(1).max(4).optional(),
+        max_price: z.number().int().positive().optional(),
+        max_eta_minutes: z.number().int().positive().optional(),
+        max_spice_level: z.number().int().min(0).max(5).optional(),
         is_open: z.boolean().optional(),
       },
     },
@@ -48,6 +51,9 @@ export function createTwiggyMcpServer(user: User): McpServer {
         query: args.query,
         minRating: args.min_rating,
         maxPriceBand: args.max_price_band,
+        maxPrice: args.max_price,
+        maxEtaMinutes: args.max_eta_minutes,
+        maxSpiceLevel: args.max_spice_level,
         isOpen: args.is_open,
       });
 
@@ -111,24 +117,34 @@ export function createTwiggyMcpServer(user: User): McpServer {
   server.registerTool(
     "add_to_cart",
     {
-      description: "Add a dish (e.g., D0001) to the cart with diet, allergen, open, and single-restaurant checks.",
+      description:
+        "Add a dish (e.g., D0001) to the cart with diet, allergen, budget, open, and single-restaurant checks.",
       inputSchema: {
         dish_id: z.string().min(1),
         quantity: z.number().int().min(1).max(50).default(1),
         replace_cart: z.boolean().default(false),
+        override_budget: z.boolean().default(false),
       },
     },
-    async ({ dish_id, quantity, replace_cart }) => {
+    async ({ dish_id, quantity, replace_cart, override_budget }) => {
       const res = await addToCart(user, {
         dishId: dish_id,
         quantity,
         replaceCart: replace_cart,
+        overrideBudget: override_budget,
       });
       if (!res.ok) {
         const dish = await prisma.dish.findUnique({ where: { id: dish_id } });
         const menu = dish ? await getRestaurantMenu(user, dish.restaurantId) : null;
         const safeAlternatives = menu
-          ? menu.dishes.filter((d) => d.dietAllowed && d.allergenSafe).slice(0, 3)
+          ? menu.dishes
+              .filter(
+                (d) =>
+                  d.dietAllowed &&
+                  d.allergenSafe &&
+                  (user.budget <= 0 || d.price <= user.budget),
+              )
+              .slice(0, 3)
           : [];
         return toolJson({ error: res.error, code: res.code, safeAlternatives }, true);
       }
@@ -158,14 +174,10 @@ export function createTwiggyMcpServer(user: User): McpServer {
     {
       description:
         "Preview the order and generate a single-use confirmation_id bound to the current cart_hash before placing an order.",
-      inputSchema: {
-        high_value_confirmed: z.boolean().optional(),
-      },
+      inputSchema: {},
     },
-    async ({ high_value_confirmed }) => {
-      const res = await confirmCart(user, {
-        highValueConfirmed: high_value_confirmed,
-      });
+    async () => {
+      const res = await confirmCart(user, { highValueConfirmed: false });
       if (!res.ok) {
         return toolJson({ error: res.error, code: res.code }, true);
       }
@@ -183,7 +195,8 @@ export function createTwiggyMcpServer(user: User): McpServer {
   server.registerTool(
     "place_order",
     {
-      description: "Place an order using a valid, unused confirmation_id from preview_order.",
+      description:
+        "Place an order using a valid, unused confirmation_id from preview_order after explicit user confirmation.",
       inputSchema: {
         confirmation_id: z.string().min(1),
         high_value_confirmed: z.boolean().optional(),

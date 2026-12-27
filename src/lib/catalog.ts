@@ -12,6 +12,9 @@ export type RestaurantFilters = {
   query?: string;
   minRating?: number;
   maxPriceBand?: number;
+  maxPrice?: number;
+  maxEtaMinutes?: number;
+  maxSpiceLevel?: number;
   isOpen?: boolean;
 };
 
@@ -78,6 +81,13 @@ export async function searchRestaurants(user: User, filters: RestaurantFilters) 
               {
                 description: { contains: filters.query, mode: "insensitive" },
               },
+              {
+                dishes: {
+                  some: {
+                    name: { contains: filters.query, mode: "insensitive" },
+                  },
+                },
+              },
             ],
           }
         : {}),
@@ -102,7 +112,25 @@ export async function searchRestaurants(user: User, filters: RestaurantFilters) 
             isDishAllowedForDiet(dish, user.diet) &&
             !hasConflictingAllergen(dish, user.allergens),
         )
-        .map((dish) => annotateDish(dish, user, distanceKm));
+        .map((dish) => annotateDish(dish, user, distanceKm))
+        .filter((dish) => {
+          if (filters.maxPrice != null && dish.price > filters.maxPrice) {
+            return false;
+          }
+          if (
+            filters.maxEtaMinutes != null &&
+            dish.etaMinutes > filters.maxEtaMinutes
+          ) {
+            return false;
+          }
+          if (
+            filters.maxSpiceLevel != null &&
+            dish.spiceLevel > filters.maxSpiceLevel
+          ) {
+            return false;
+          }
+          return true;
+        });
       return {
         ...restaurantCore(restaurant, distanceKm),
         compatibleDishCount: dishes.length,

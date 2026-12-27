@@ -240,6 +240,19 @@ export async function placeOrder(
         throw new Error("CART_MISMATCH");
       }
 
+      if (!fresh.restaurant.isOpen) {
+        throw new Error("RESTAURANT_CLOSED");
+      }
+
+      for (const item of fresh.items) {
+        if (!isDishAllowedForDiet(item.dish, user.diet)) {
+          throw new Error("DIET_BLOCKED");
+        }
+        if (hasConflictingAllergen(item.dish, user.allergens)) {
+          throw new Error("ALLERGEN_BLOCKED");
+        }
+      }
+
       const consumed = await tx.confirmationToken.updateMany({
         where: { id: token.id, userId: user.id, used: false },
         data: {
@@ -275,19 +288,22 @@ export async function placeOrder(
 
     return { ok: true, data: serializeOrder(order, "PLACED") };
   } catch (error) {
-    if (error instanceof Error && error.message === "CART_MISMATCH") {
-      return fail(
-        409,
-        "Cart no longer matches the confirmation token",
-        "CART_MISMATCH",
-      );
-    }
-    if (error instanceof Error && error.message === "CONFIRMATION_USED") {
-      return fail(
-        409,
-        "Confirmation token has already been used",
-        "CONFIRMATION_USED",
-      );
+    if (error instanceof Error) {
+      if (error.message === "CART_MISMATCH") {
+        return fail(409, "Cart no longer matches the confirmation token", "CART_MISMATCH");
+      }
+      if (error.message === "CONFIRMATION_USED") {
+        return fail(409, "Confirmation token has already been used", "CONFIRMATION_USED");
+      }
+      if (error.message === "RESTAURANT_CLOSED") {
+        return fail(409, "Restaurant is closed", "RESTAURANT_CLOSED");
+      }
+      if (error.message === "DIET_BLOCKED") {
+        return fail(403, "Dish is not allowed for the user's diet", "DIET_BLOCKED");
+      }
+      if (error.message === "ALLERGEN_BLOCKED") {
+        return fail(403, "Dish contains an allergen on the user's profile", "ALLERGEN_BLOCKED");
+      }
     }
     throw error;
   }

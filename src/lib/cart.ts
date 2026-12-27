@@ -93,6 +93,8 @@ export function serializeCart(summary: CartSummary, user: User) {
       },
     })),
     totalAmount: summary.totalAmount,
+    userBudget: user.budget,
+    withinBudget: user.budget <= 0 || summary.totalAmount <= user.budget,
     cartHash: summary.cartHash,
     distanceKm,
     requiresHighAck: requiresHighValueConfirmation(summary.totalAmount),
@@ -130,7 +132,12 @@ function guardDish(user: User, dish: CartItemWithDish["dish"]) {
 
 export async function addToCart(
   user: User,
-  input: { dishId: string; quantity: number; replaceCart: boolean },
+  input: {
+    dishId: string;
+    quantity: number;
+    replaceCart: boolean;
+    overrideBudget?: boolean;
+  },
 ): Promise<ApiResult<ReturnType<typeof serializeCart>>> {
   const dish = await prisma.dish.findUnique({
     where: { id: input.dishId },
@@ -157,6 +164,24 @@ export async function addToCart(
       {
         currentRestaurantId: existingRestaurantId,
         attemptedRestaurantId: dish.restaurantId,
+      },
+    );
+  }
+
+  const baseTotal = input.replaceCart ? 0 : current.totalAmount;
+  const projectedTotal = baseTotal + dish.price * input.quantity;
+  if (
+    user.budget > 0 &&
+    projectedTotal > user.budget &&
+    input.overrideBudget !== true
+  ) {
+    return fail(
+      409,
+      `Adding this item brings cart total to ₹${projectedTotal}, exceeding your ₹${user.budget} budget. Pass override_budget: true if the user explicitly agrees.`,
+      "BUDGET_EXCEEDED",
+      {
+        projectedTotal,
+        budget: user.budget,
       },
     );
   }
